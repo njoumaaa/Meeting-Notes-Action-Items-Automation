@@ -1,0 +1,264 @@
+{
+  "name": "Meeting Notes → Action Items Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "meeting-transcript",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "mn-0001-4000-8000-000000000001",
+      "name": "Webhook - Meeting Transcript",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse incoming meeting transcript\nconst body = $input.first().json.body || $input.first().json;\n\nreturn [{\n  json: {\n    meetingTitle: body.title || 'Untitled Meeting',\n    date: body.date || new Date().toISOString().split('T')[0],\n    attendees: body.attendees || [],\n    transcript: body.transcript || body.text || '',\n    duration: body.duration || 'Unknown',\n    meetingId: `MTG-${Date.now().toString(36).toUpperCase()}`\n  }\n}];"
+      },
+      "id": "mn-0001-4000-8000-000000000002",
+      "name": "Parse Meeting Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 400]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a professional meeting analyst. Analyze this meeting transcript and extract structured data.\n\nMeeting: {{ $json.meetingTitle }}\nDate: {{ $json.date }}\nAttendees: {{ Array.isArray($json.attendees) ? $json.attendees.join(', ') : $json.attendees }}\n\nTranscript:\n{{ $json.transcript }}\n\nExtract and output STRICTLY as JSON:\n{\n  \"summary\": \"<3-5 sentence meeting summary>\",\n  \"keyDecisions\": [\n    { \"decision\": \"description\", \"madeBy\": \"person\" }\n  ],\n  \"actionItems\": [\n    {\n      \"task\": \"specific task description\",\n      \"assignee\": \"person responsible\",\n      \"deadline\": \"YYYY-MM-DD or 'ASAP' or 'TBD'\",\n      \"priority\": \"HIGH\" | \"MEDIUM\" | \"LOW\"\n    }\n  ],\n  \"followUps\": [\"items that need follow-up\"],\n  \"nextMeetingTopics\": [\"topics for next meeting\"]\n}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 2000
+        }
+      },
+      "id": "mn-0001-4000-8000-000000000003",
+      "name": "AI Extract Actions & Decisions",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.6,
+      "position": [440, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response into structured data\nconst input = $input.first().json;\nconst meetingData = $('Parse Meeting Data').first().json;\nlet parsed;\n\ntry {\n  const content = input.message?.content || input.text || '';\n  const jsonMatch = content.match(/\\{[\\s\\S]*\\}/);\n  parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { summary: content, actionItems: [], keyDecisions: [] };\n} catch (e) {\n  parsed = { summary: 'Parsing error', actionItems: [], keyDecisions: [], followUps: [], nextMeetingTopics: [] };\n}\n\nreturn [{\n  json: {\n    meetingId: meetingData.meetingId,\n    meetingTitle: meetingData.meetingTitle,\n    date: meetingData.date,\n    attendees: meetingData.attendees,\n    summary: parsed.summary || '',\n    keyDecisions: parsed.keyDecisions || [],\n    actionItems: parsed.actionItems || [],\n    followUps: parsed.followUps || [],\n    nextMeetingTopics: parsed.nextMeetingTopics || [],\n    actionItemCount: (parsed.actionItems || []).length,\n    decisionCount: (parsed.keyDecisions || []).length\n  }\n}];"
+      },
+      "id": "mn-0001-4000-8000-000000000004",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.NOTION_API_KEY }}"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"parent\": { \"database_id\": \"{{ $env.NOTION_MEETINGS_DB_ID }}\" },\n  \"properties\": {\n    \"Meeting\": { \"title\": [{ \"text\": { \"content\": \"{{ $json.meetingTitle }} - {{ $json.date }}\" } }] },\n    \"Date\": { \"date\": { \"start\": \"{{ $json.date }}\" } },\n    \"Status\": { \"select\": { \"name\": \"Processed\" } }\n  },\n  \"children\": [\n    {\n      \"object\": \"block\",\n      \"type\": \"heading_2\",\n      \"heading_2\": { \"rich_text\": [{ \"text\": { \"content\": \"Summary\" } }] }\n    },\n    {\n      \"object\": \"block\",\n      \"type\": \"paragraph\",\n      \"paragraph\": { \"rich_text\": [{ \"text\": { \"content\": \"{{ $json.summary }}\" } }] }\n    },\n    {\n      \"object\": \"block\",\n      \"type\": \"heading_2\",\n      \"heading_2\": { \"rich_text\": [{ \"text\": { \"content\": \"Action Items\" } }] }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "mn-0001-4000-8000-000000000005",
+      "name": "Create Notion Meeting Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create individual Notion tasks for each action item\nconst data = $('Parse AI Response').first().json;\nconst actionItems = data.actionItems || [];\n\nreturn actionItems.map((item, idx) => ({\n  json: {\n    task: item.task,\n    assignee: item.assignee || 'Unassigned',\n    deadline: item.deadline || 'TBD',\n    priority: item.priority || 'MEDIUM',\n    meetingTitle: data.meetingTitle,\n    meetingId: data.meetingId,\n    taskIndex: idx + 1\n  }\n}));"
+      },
+      "id": "mn-0001-4000-8000-000000000006",
+      "name": "Split Action Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 500]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.NOTION_API_KEY }}"
+            },
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"parent\": { \"database_id\": \"{{ $env.NOTION_TASKS_DB_ID }}\" },\n  \"properties\": {\n    \"Task\": { \"title\": [{ \"text\": { \"content\": \"{{ $json.task }}\" } }] },\n    \"Assignee\": { \"rich_text\": [{ \"text\": { \"content\": \"{{ $json.assignee }}\" } }] },\n    \"Priority\": { \"select\": { \"name\": \"{{ $json.priority }}\" } },\n    \"Source\": { \"rich_text\": [{ \"text\": { \"content\": \"{{ $json.meetingTitle }}\" } }] },\n    \"Status\": { \"select\": { \"name\": \"To Do\" } }\n  }\n}",
+        "options": {}
+      },
+      "id": "mn-0001-4000-8000-000000000007",
+      "name": "Create Notion Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 500]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.TEAM_EMAIL }}",
+        "subject": "=📋 Meeting Summary: {{ $json.meetingTitle }} ({{ $json.date }})",
+        "message": "=Hi team,\n\nHere's the automated summary from today's meeting.\n\n📝 *Meeting:* {{ $json.meetingTitle }}\n📅 *Date:* {{ $json.date }}\n👥 *Attendees:* {{ Array.isArray($json.attendees) ? $json.attendees.join(', ') : $json.attendees }}\n\n━━━━━━━━━━━━━━━\n📄 SUMMARY\n━━━━━━━━━━━━━━━\n{{ $json.summary }}\n\n━━━━━━━━━━━━━━━\n✅ ACTION ITEMS ({{ $json.actionItemCount }})\n━━━━━━━━━━━━━━━\n{{ $json.actionItems.map((item, i) => `${i+1}. ${item.task}\\n   👤 ${item.assignee} | ⏰ ${item.deadline} | 🔴 ${item.priority}`).join('\\n\\n') }}\n\n━━━━━━━━━━━━━━━\n🔑 KEY DECISIONS ({{ $json.decisionCount }})\n━━━━━━━━━━━━━━━\n{{ $json.keyDecisions.map((d, i) => `${i+1}. ${d.decision} (by ${d.madeBy})`).join('\\n') }}\n\n━━━━━━━━━━━━━━━\n📌 FOLLOW-UPS\n━━━━━━━━━━━━━━━\n{{ ($json.followUps || []).map(f => `• ${f}`).join('\\n') }}\n\nAll action items have been created in Notion.\n\nBest regards,\nMeeting Bot 🤖",
+        "options": {}
+      },
+      "id": "mn-0001-4000-8000-000000000008",
+      "name": "Send Summary Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"success\", \"meetingId\": \"{{ $('Parse Meeting Data').first().json.meetingId }}\", \"actionItems\": {{ $('Parse AI Response').first().json.actionItemCount }}, \"decisions\": {{ $('Parse AI Response').first().json.decisionCount }}}",
+        "options": {}
+      },
+      "id": "mn-0001-4000-8000-000000000009",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 400]
+    }
+  ],
+  "connections": {
+    "Webhook - Meeting Transcript": {
+      "main": [
+        [
+          {
+            "node": "Parse Meeting Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Meeting Data": {
+      "main": [
+        [
+          {
+            "node": "AI Extract Actions & Decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Extract Actions & Decisions": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Create Notion Meeting Page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Split Action Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Notion Meeting Page": {
+      "main": [
+        [
+          {
+            "node": "Send Summary Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Action Items": {
+      "main": [
+        [
+          {
+            "node": "Create Notion Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Summary Email": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "1",
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    { "name": "Productivity" },
+    { "name": "AI" },
+    { "name": "Meetings" }
+  ],
+  "pinData": {}
+}
